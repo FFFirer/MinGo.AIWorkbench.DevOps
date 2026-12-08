@@ -1,4 +1,4 @@
-name: Build & Push Docker Image
+name: Build & Push Docker Images
 
 on:
   workflow_dispatch:
@@ -10,11 +10,19 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: fffirer/aiworkbench
 
 jobs:
   build-and-push:
+    name: Build ${{ matrix.target }} image
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: web
+            image: fffirer/aiworkbench
+          - target: workspace
+            image: fffirer/aiworkbench-workspacehost
     permissions:
       contents: read
       packages: write
@@ -23,8 +31,9 @@ jobs:
       - name: Checkout main repo from Gitea
         env:
           MAIN_REPO_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          git clone --depth 1 --branch ${{ inputs.tag }} \
+          git clone --depth 1 --branch "$INPUT_TAG" \
             https://oauth2:${MAIN_REPO_TOKEN}@gitea.private.fffirer.top:9081/workbench/MinGo.AIWorkbench.git .
 
       - name: Log in to GHCR
@@ -40,11 +49,15 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build & push Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: ${{ matrix.target }}
           push: true
           tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ matrix.image }}:${{ steps.version.outputs.version }}
+            ${{ env.REGISTRY }}/${{ matrix.image }}:latest
