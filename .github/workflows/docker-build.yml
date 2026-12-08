@@ -1,4 +1,4 @@
-name: Build & Push Docker Images
+name: Publish WebHost Image & WorkspaceHost Release
 
 on:
   workflow_dispatch:
@@ -21,8 +21,6 @@ jobs:
         include:
           - target: web
             image: fffirer/aiworkbench
-          - target: workspace
-            image: fffirer/aiworkbench-workspacehost
     permissions:
       contents: read
       packages: write
@@ -61,3 +59,67 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ matrix.image }}:${{ steps.version.outputs.version }}
             ${{ env.REGISTRY }}/${{ matrix.image }}:latest
+
+  publish-workspacehost:
+    name: Publish WorkspaceHost release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: workspacehost-release-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout main repo from Gitea
+        env:
+          MAIN_REPO_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: |
+          git clone --depth 1 --branch "$INPUT_TAG" \
+            https://oauth2:${MAIN_REPO_TOKEN}@gitea.private.fffirer.top:9081/workbench/MinGo.AIWorkbench.git .
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish framework-dependent applications
+        run: |
+          version="${INPUT_TAG#v}"
+          mkdir -p release-assets
+          for rid in linux-x64 win-x64; do
+            dotnet publish src/MinGo.AIWorkbench.WorkspaceHost/MinGo.AIWorkbench.WorkspaceHost.csproj \
+              --configuration Release --runtime "$rid" --self-contained false \
+              -p:UseAppHost=true --output "publish/$rid"
+            archive="MinGo.AIWorkbench.WorkspaceHost-$version-$rid"
+            if [[ "$rid" == linux-x64 ]]; then
+              tar -czf "release-assets/$archive.tar.gz" -C "publish/$rid" .
+            else
+              (cd "publish/$rid" && zip -qr "../../release-assets/$archive.zip" .)
+            fi
+          done
+          (cd release-assets && sha256sum ./*.tar.gz ./*.zip > SHA256SUMS)
+          {
+            printf 'WorkspaceHost source tag: `%s`\n\n' "$INPUT_TAG"
+            printf 'Source commit: `%s`\n\n' "$(git rev-parse HEAD)"
+            printf 'Framework-dependent applications for Linux x64 and Windows x64.\n'
+            printf 'Install ASP.NET Core Runtime 10.0 on the target machine before running.\n'
+          } > release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$INPUT_TAG" >/dev/null 2>&1; then
+            gh release upload "$INPUT_TAG" release-assets/* --clobber
+          else
+            flags=()
+            if [[ "${INPUT_TAG#v}" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$INPUT_TAG" release-assets/* \
+              --target "$WORKFLOW_SHA" --title "WorkspaceHost $INPUT_TAG" \
+              --notes-file release-notes.md "${flags[@]}"
+          fi
